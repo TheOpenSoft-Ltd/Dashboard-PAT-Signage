@@ -31,8 +31,9 @@ Dashobard-DSM (backend)                         PAT Signage device (this)
 
 ## Requirements
 
-- Python ≥ 3.11
-- [uv](https://docs.astral.sh/uv/)
+- Python ≥ 3.9 (Django 4.2 LTS); `scripts/install.sh` runs it on Python ≥ 3.11
+  and provisions 3.11 when the system has none
+- [uv](https://docs.astral.sh/uv/) (development)
 - An MQTT broker reachable from the device (VerneMQ)
 - Linux with systemd (for service install)
 
@@ -41,7 +42,7 @@ Dashobard-DSM (backend)                         PAT Signage device (this)
 ## Quick start
 
 ```bash
-# one-shot installer on the device (uv + system deps incl. ffmpeg/wf-recorder + pat-sig)
+# one-shot installer on the device (system deps incl. Chromium, ffmpeg/wf-recorder + pat-sig)
 curl -fsSL https://raw.githubusercontent.com/TheOpenSoft-Ltd/Dashboard-PAT-Signage/main/scripts/install.sh | bash
 ```
 
@@ -51,11 +52,34 @@ Or, from a checkout of this repo:
 ./scripts/install.sh
 ```
 
-Or step by step:
+The installer installs the **current code of the `main` branch** by default.
+`--ref <branch|tag|commit>` installs another ref; `--version vX.Y.Z` installs a
+published GitHub release asset instead (the only release, v0.1.0, is far
+behind `main`). The installed source and commit are recorded in
+`~/.config/pat-sig/install-source`.
+
+The device settings are asked on the terminal, also under `curl | bash`. For an
+unattended install, set them in the environment and pass `--non-interactive`:
+
+```bash
+PAT_SIG_DEVICE_ID=PAT-DXXXXX PAT_SIG_DSM_ID=<uuid> \
+PAT_SIG_MQTT_BROKER=<broker-host> PAT_SIG_MQTT_TLS_ENABLED=true \
+PAT_SIG_MQTT_TLS_CA_CERTS=/home/<user>/.config/pat-sig/dsm/certs/ca.crt \
+PAT_SIG_MQTT_TLS_CERTFILE=/home/<user>/.config/pat-sig/dsm/certs/client.crt \
+PAT_SIG_MQTT_TLS_KEYFILE=/home/<user>/.config/pat-sig/dsm/certs/client.key \
+PAT_SIG_RTMP_URL=rtmp://<ingest-host>/<app>/<key> \
+  ./scripts/install.sh --non-interactive
+```
+
+`./scripts/install.sh --help` lists every option and variable. An existing
+`~/.config/pat-sig/dsm/.env` is kept as it is (the installer stops if its
+`DEVICE_ID` is blank).
+
+Or step by step (development checkout):
 
 ```bash
 uv sync                 # install dependencies + the pat-sig entry point
-uv run pat-sig init     # write .env (DEVICE_ID, DSM_ID, MQTT host/port/TLS)
+uv run pat-sig init     # write .env (DEVICE_ID, DSM_ID, MQTT host/port/TLS, RTMP_URL)
 uv run pat-sig install  # install the systemd service
 uv run pat-sig start    # start it
 uv run pat-sig status   # check it
@@ -63,13 +87,79 @@ uv run pat-sig status   # check it
 
 ---
 
+## Building a sign board
+
+**The usual process is to copy a working sign board** and then give the copy
+its own identity (`DEVICE_ID`, `DSM_ID`, its own client certificate, its own
+stream URL). A new board type cannot be a byte copy of an older one: a CM5
+(Pi 5 class) board needs Debian 12 (bookworm) or later, while older boards run
+Debian 11 (bullseye) with X11. For those, use `scripts/install.sh` on a fresh
+Raspberry Pi OS (desktop) image.
+
+What `scripts/install.sh` does:
+
+1. Asks for the device settings first (or reads them from `PAT_SIG_*`
+   variables) and refuses a blank `DEVICE_ID`: a blank id subscribes the sign
+   to every sign's topics.
+2. Installs system packages: git, curl, Chromium (`chromium-browser` or
+   `chromium`, whichever the release has), unclutter, ffmpeg, wf-recorder. A
+   package the release does not have is skipped with a warning.
+3. Provides Python ≥ 3.11 and pipx (via uv when the system has none).
+4. Installs `pat-sig` from `main` (or `--ref` / `--version`) with pipx.
+5. Copies the Django project to `~/.config/pat-sig/dsm` and writes the `.env`
+   there (`DEVICE_ID`, `DSM_ID`, MQTT broker/port/TLS and certificate paths,
+   `RTMP_URL`), readable by its owner only.
+6. Creates the database (migrations).
+7. Installs and enables the MQTT watchdog timer
+   (`scripts/mqtt-watchdog/`: restarts `pat-sig` when it is stuck in the MQTT
+   reconnect loop). `--no-watchdog` skips it.
+8. Prints what does not work on the detected board / desktop session (see
+   [CM5, Pi 5 and Wayland](#cm5-pi-5-and-wayland)).
+
+Then run `pat-sig install` (systemd services: backend, kiosk, screen stream;
+the stream runs through the progress-watchdog supervisor on X11) and
+`pat-sig start`.
+
+What it does **not** do:
+
+- **Certificates**: the MQTT CA, client certificate and private key are not
+  issued or copied. Put them on the board (e.g. under
+  `~/.config/pat-sig/dsm/certs/`), make the key readable by its owner only,
+  and point the `.env` at them with absolute paths.
+- **Remote access / VPN**: not set up.
+- **The LED controller's own settings**: the sign software only drives the
+  HDMI output. Configure the LED controller separately, and **change the LED
+  controller's factory access-point and admin password**.
+- Desktop autologin and screen blanking are left to the OS image.
+
+### CM5, Pi 5 and Wayland
+
+Streaming works the same everywhere, with these limits on a Pi 5 class board
+(e.g. CM5) and on a Wayland desktop (the bookworm default):
+
+| | X11 (signs in service) | Wayland (bookworm default) |
+|---|---|---|
+| Screen capture | `ffmpeg x11grab` | `wf-recorder` |
+| Stream progress watchdog (`stream_supervisor.py`: kills a frozen ffmpeg) | yes | **no**: X11-only; `stream.sh` runs without stall detection, a frozen stream is only restarted when the process exits |
+| Mouse cursor hidden (`unclutter`) | yes | no |
+
+| | Pi 4 / CM4 | Pi 5 / CM5 |
+|---|---|---|
+| Hardware H.264 encoder (`STREAM_ENCODER=h264_v4l2m2m`) | yes | **no**: the stream is encoded in software (`libx264`), which costs CPU; lower `STREAM_RESOLUTION` / `STREAM_FPS` / `STREAM_BITRATE` if the board runs hot |
+
+On Raspberry Pi OS, `raspi-config` can switch the desktop to X11 (Advanced
+Options > Wayland); re-run `pat-sig install` afterwards so the stream unit
+uses the supervisor.
+
+---
+
 ## CLI
 
 | Command | Description |
 |---|---|
-| `pat-sig init` | Write device config `.env` (DEVICE_ID, DSM_ID, MQTT settings) |
+| `pat-sig init` | Write device config `.env` (DEVICE_ID, DSM_ID, MQTT settings incl. TLS paths, RTMP_URL). On an installed package it needs the project copy that `scripts/install.sh` creates |
 | `pat-sig run` | Run the display server (gunicorn, production). `--dev` uses Django's runserver; `--host`, `--port`, `--no-migrate` |
-| `pat-sig install` | Install the `pat-sig` backend, `pat-sig-kiosk` (Chrome) **and** `pat-sig-stream` (RTMP) systemd services (`--host`, `--port`, `--no-kiosk`, `--no-stream`) |
+| `pat-sig install` | Install the `pat-sig` backend, `pat-sig-kiosk` (Chrome) **and** `pat-sig-stream` (RTMP) systemd services (`--host`, `--port`, `--no-kiosk`, `--no-stream`, `--no-stream-supervisor`) |
 | `pat-sig list` | Show DSM tasks from the local DB as a table (`--status`, `--type`, `-n/--limit`) |
 | `pat-sig start` | Start all services (backend + kiosk + stream) |
 | `pat-sig stop` | Stop all services |
@@ -102,6 +192,16 @@ Pi 4/5) via `wf-recorder` — and runs as the graphical-session user.
 The capture tools (`ffmpeg` for X11, `wf-recorder` for Wayland) are installed
 automatically by `scripts/install.sh`.
 
+On an X11 (or not yet known) desktop session the unit runs the **stream
+supervisor** (`module/worker/stream_supervisor.py`, installed to
+`/usr/local/bin/pat-sig-stream-supervisor.py` and run by the system
+`/usr/bin/python3`): the same ffmpeg command as `stream.sh`, plus a progress
+watchdog that kills ffmpeg when its output clock stops (`STREAM_STALL_TTL`,
+default 20 s) or never starts (`STREAM_START_TTL`, default 45 s). On a Wayland
+session, without a system `python3`, or with `--no-stream-supervisor`, the unit
+runs `stream.sh` directly (no stall detection). See
+[CM5, Pi 5 and Wayland](#cm5-pi-5-and-wayland).
+
 The service is installed **only when `RTMP_URL` is set in the device `.env`**
 (otherwise it is skipped with a hint). The stream config is read from `.env` at
 install time and baked into the unit, so set it before installing:
@@ -125,18 +225,20 @@ environment variables if you run the script directly):
 | `STREAM_FPS` | `25` | Frames per second |
 | `STREAM_RESOLUTION` | native | Scale to `WxH` (e.g. `1280x720`); empty = native |
 | `STREAM_BITRATE` | `2500k` | Video bitrate |
-| `STREAM_ENCODER` | `libx264` | `h264_v4l2m2m` = Pi hardware H.264 (Pi 4 and earlier) |
+| `STREAM_ENCODER` | `libx264` | `h264_v4l2m2m` = Pi hardware H.264 (Pi 4 and earlier; Pi 5 / CM5 has none) |
 | `STREAM_AUDIO` | `silent` | `silent` (quiet AAC track) / `pulse` / `none` |
 
 ---
 
 ## Configuration
 
-`pat-sig init` writes `src/pat_sig/module/dsm/.env`:
+`scripts/install.sh` (or `pat-sig init`) writes `~/.config/pat-sig/dsm/.env`
+on a device; in a development checkout `pat-sig init` writes
+`src/pat_sig/module/dsm/.env`:
 
 | Key | Example | Meaning |
 |---|---|---|
-| `DEVICE_ID` | `PAT-D1F5CBEF8D8` | Device id; defines the MQTT topic prefix `pat-sig/{DEVICE_ID}/…` |
+| `DEVICE_ID` | `PAT-D1F5CBEF8D8` | Device id; defines the MQTT topic prefix `pat-sig/{DEVICE_ID}/…`. Must not be blank: a blank id subscribes to every sign's topics (`pat-sig/+/…`) |
 | `DSM_ID` | `15ee984e-…` | The DSM (signage) UUID in the backend |
 | `MQTT_BROKER` | `localhost` | Broker host |
 | `MQTT_PORT` | `1883` | Broker port |
@@ -185,3 +287,13 @@ uv run pat-sig run --dev --host 127.0.0.1 --port 8000   # migrate + runserver
 
 The Django project lives in `src/pat_sig/module/dsm/` (SQLite local state). The
 MQTT client and scheduler start automatically via `home/apps.py` `ready()`.
+
+Tests (not run by CI; CI runs `uv sync --frozen`, byte-compile, `manage.py
+check` and a template render):
+
+```bash
+uv run python tests/test_mqtt_reconnect.py          # each tests/*.py runs on its own
+uv run python tests/test_install_traps.py
+python3 tests/test_stream_supervisor.py             # POSIX only
+cd src/pat_sig/module/dsm && PAT_SIG_NO_SERVICES=1 uv run python manage.py test home
+```
