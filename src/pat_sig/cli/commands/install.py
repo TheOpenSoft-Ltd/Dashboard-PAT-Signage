@@ -16,9 +16,13 @@ from pat_sig.config import (
     SERVICE_NAME,
     STREAM_SCRIPT_PATH,
     STREAM_SERVICE_NAME,
+    STREAM_SUPERVISOR_PATH,
     get_env_path,
     get_project_dir,
     get_stream_script,
+    get_stream_supervisor,
+    project_copy_missing,
+    project_copy_missing_message,
 )
 
 console = Console()
@@ -103,7 +107,9 @@ exec {chrome} {chrome_flags} $OZONE "{url}"
 """
 
 # Screen -> RTMP streamer. Runs as the graphical-session user (needs the
-# X11/Wayland display) and executes the bundled stream.sh. RTMP_URL and any
+# X11/Wayland display). ExecStart is the stream progress supervisor
+# (stream_supervisor.py: X11 capture, kills a frozen ffmpeg) or the bundled
+# stream.sh (Wayland, or no system python3); see _stream_exec. RTMP_URL and any
 # STREAM_* tuning are baked in as Environment= lines at install time (read from
 # the device .env) so the service works even when the graphical-session user
 # differs from the installer and can't read the installer's .env.
@@ -118,13 +124,22 @@ StartLimitIntervalSec=0
 Type=simple
 User={user}
 Environment=XDG_RUNTIME_DIR=/run/user/{uid}
-{display_env}{stream_env}ExecStart={script}
-Restart=always
+{display_env}{stream_env}ExecStart={exec_start}
+{service_extra}Restart=always
 RestartSec=10
 
 [Install]
 WantedBy=graphical.target
 """
+
+# The supervisor is standard-library Python (>= 3.7) run by the system
+# interpreter, which the graphical-session user can always execute (the pipx
+# venv lives in the installer's home).
+SYSTEM_PYTHON = "/usr/bin/python3"
+
+# Supervisor unit settings: SIGTERM goes to the supervisor, which SIGKILLs
+# ffmpeg itself (a wedged ffmpeg ignores SIGTERM); the rest is killed after 15 s.
+SUPERVISOR_SERVICE_EXTRA = "KillMode=mixed\nTimeoutStopSec=15\n"
 
 # Chromium flags for a clean unattended kiosk.
 CHROME_FLAGS = (
@@ -176,6 +191,67 @@ def _install_executable(dest: str, content: str) -> None:
     tmp.write_text(content)
     subprocess.run(["sudo", "cp", str(tmp), dest], check=False)
     subprocess.run(["sudo", "chmod", "755", dest], check=False)
+
+
+def _system_python_ok() -> bool:
+    """True when SYSTEM_PYTHON exists and is >= 3.7 (the supervisor's floor)."""
+    if not os.access(SYSTEM_PYTHON, os.X_OK):
+        return False
+    result = subprocess.run(
+        [
+            SYSTEM_PYTHON,
+            "-c",
+            "import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def _stream_exec(
+    session_type: str, want_supervisor: bool, python_ok: bool
+) -> tuple[str, str, str]:
+    """Choose the stream unit's ExecStart.
+
+    Returns (exec_start, service_extra, description). The supervisor's
+    progress watchdog works on X11 only; on a Wayland session stream.sh
+    (wf-recorder, no stall detection) is used directly. When the session type
+    is not known yet the supervisor is used: it hands over to stream.sh by
+    itself if it finds Wayland at run time.
+    """
+    if not want_supervisor:
+        return STREAM_SCRIPT_PATH, "", "stream.sh (--no-stream-supervisor)"
+    if session_type == "wayland":
+        return (
+            STREAM_SCRIPT_PATH,
+            "",
+            "stream.sh: Wayland session, the progress watchdog is X11-only",
+        )
+    if not python_ok:
+        return (
+            STREAM_SCRIPT_PATH,
+            "",
+            f"stream.sh: no {SYSTEM_PYTHON} >= 3.7 for the stream supervisor",
+        )
+    return (
+        f"{SYSTEM_PYTHON} -u {STREAM_SUPERVISOR_PATH}",
+        SUPERVISOR_SERVICE_EXTRA,
+        "stream supervisor (progress watchdog; stream.sh on Wayland)",
+    )
+
+
+def _board_model() -> str:
+    try:
+        raw = Path("/proc/device-tree/model").read_bytes()
+    except OSError:
+        return ""
+    return raw.replace(b"\0", b"").decode(errors="replace").strip()
+
+
+def _is_pi5_class(model: str) -> bool:
+    """Raspberry Pi 5 / Compute Module 5: no hardware H.264 encoder."""
+    return "Raspberry Pi 5" in model or "Compute Module 5" in model
 
 
 def _read_env_values(keys: tuple[str, ...]) -> dict[str, str]:
@@ -299,8 +375,21 @@ def _resolve_kiosk_session(install_user: str):
     default=True,
     help="Also install the screen->RTMP stream service (needs RTMP_URL in .env).",
 )
-def install(host: str, port: int, kiosk: bool, stream: bool):
+@click.option(
+    "--stream-supervisor/--no-stream-supervisor",
+    default=True,
+    help=(
+        "Run the stream through the progress-watchdog supervisor (X11); "
+        "--no-stream-supervisor runs stream.sh directly."
+    ),
+)
+def install(
+    host: str, port: int, kiosk: bool, stream: bool, stream_supervisor: bool
+):
     """Install the systemd services for the signage display (+ kiosk + stream)."""
+    if project_copy_missing():
+        raise click.ClickException(project_copy_missing_message())
+
     user = getpass.getuser()
     workdir = str(get_project_dir())
 
@@ -343,7 +432,8 @@ def install(host: str, port: int, kiosk: bool, stream: bool):
             console.print(
                 "[yellow]![/yellow] Chromium not found — skipping kiosk "
                 "service. On Raspberry Pi OS: sudo apt install -y "
-                "chromium-browser, then re-run pat-sig install."
+                "chromium-browser (chromium on newer releases and on "
+                "Debian), then re-run pat-sig install."
             )
         else:
             # Kiosk opens the display locally; use localhost regardless of bind.
@@ -390,6 +480,11 @@ def install(host: str, port: int, kiosk: bool, stream: bool):
                 "STREAM_BITRATE",
                 "STREAM_ENCODER",
                 "STREAM_AUDIO",
+                "STREAM_BACKOFF_FAST",
+                "STREAM_BACKOFF_CAP",
+                # stream supervisor only
+                "STREAM_STALL_TTL",
+                "STREAM_START_TTL",
             )
         )
         rtmp = env_vals.get("RTMP_URL")
@@ -408,8 +503,32 @@ def install(host: str, port: int, kiosk: bool, stream: bool):
                 if val
             )
             # Copy the bundled stream.sh to a system path the graphical user
-            # can execute (same reason as the kiosk launcher).
+            # can execute (same reason as the kiosk launcher). It is always
+            # installed: the supervisor hands over to it on Wayland.
             _install_executable(STREAM_SCRIPT_PATH, get_stream_script().read_text())
+
+            exec_start, service_extra, how = _stream_exec(
+                k_type,
+                stream_supervisor,
+                stream_supervisor and k_type != "wayland" and _system_python_ok(),
+            )
+            if exec_start != STREAM_SCRIPT_PATH:
+                _install_executable(
+                    STREAM_SUPERVISOR_PATH, get_stream_supervisor().read_text()
+                )
+
+            model = _board_model()
+            if _is_pi5_class(model):
+                console.print(
+                    f"[yellow]![/yellow] {model}: no hardware H.264 encoder; the "
+                    "stream is encoded in software (libx264), which costs CPU."
+                )
+                if env_vals.get("STREAM_ENCODER") == "h264_v4l2m2m":
+                    console.print(
+                        "[yellow]![/yellow] STREAM_ENCODER=h264_v4l2m2m does not "
+                        "work on this board: remove it from the .env and re-run "
+                        "pat-sig install."
+                    )
 
             stream_unit = STREAM_TEMPLATE.format(
                 kiosk=KIOSK_SERVICE_NAME,
@@ -417,7 +536,8 @@ def install(host: str, port: int, kiosk: bool, stream: bool):
                 uid=k_uid,
                 display_env=display_env,
                 stream_env=stream_env,
-                script=STREAM_SCRIPT_PATH,
+                exec_start=exec_start,
+                service_extra=service_extra,
             )
             _install_unit(STREAM_SERVICE_NAME, stream_unit)
             subprocess.run(
@@ -429,7 +549,7 @@ def install(host: str, port: int, kiosk: bool, stream: bool):
             )
             console.print(
                 f"[green]✓[/green] Installed stream service "
-                f"{STREAM_SERVICE_NAME} as user '{k_user}' → {rtmp}"
+                f"{STREAM_SERVICE_NAME} as user '{k_user}' ({how})"
             )
 
     console.print("Start with: [cyan]pat-sig start[/cyan]")
