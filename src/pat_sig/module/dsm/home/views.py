@@ -7,7 +7,31 @@ from home.models import DSMTask
 ALERT_TYPES = ["ALERTHIGHT", "ALERTMEDIUM", "ALERTLOW"]
 
 
+def sign_page(request):
+    """URL mode: the kiosk shows SIGN_PAGE_URL in a frame, with the local
+    default picture as the fallback while that page's server cannot be
+    reached (home/page.html). No media tasks are read."""
+    fallback = settings.SIGN_PAGE_FALLBACK
+    context = {
+        "page_url": settings.SIGN_PAGE_URL,
+        "check_ms": settings.SIGN_PAGE_CHECK_S * 1000,
+        "fails": settings.SIGN_PAGE_FAILS,
+        "heartbeat_ms": settings.SIGN_PAGE_HEARTBEAT_S * 1000,
+        # "" = the built-in picture, "black" = a dark screen, else a file in
+        # this sign's media folder (served like task media)
+        "fallback_black": fallback == "black",
+        "fallback_media": settings.MEDIA_URL + fallback if fallback not in ("", "black") else "",
+    }
+    if request.headers.get("Accept") == "application/json":
+        # The URL may carry a per-sign token: report the mode, not the URL.
+        return JsonResponse({"mode": "page"})
+    return render(request, "home/page.html", context)
+
+
 def home(request):
+    if getattr(settings, "SIGN_PAGE_URL", ""):
+        return sign_page(request)
+
     # An alert that is playing always takes priority over a PUBLICRELATION task.
     running_task = (
         DSMTask.objects.filter(status="playing", task_type__in=ALERT_TYPES)

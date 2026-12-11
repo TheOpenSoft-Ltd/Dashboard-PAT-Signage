@@ -1,4 +1,5 @@
 import os
+import re
 
 import rich_click as click
 from rich.console import Console
@@ -71,11 +72,36 @@ def init(device_id, dsm_id):
     if dsm_id is None:
         dsm_id = click.prompt("DSM ID").strip()
 
-    mqtt_broker = click.prompt("MQTT Broker Host", default="localhost")
-    mqtt_tls = click.confirm("Enable MQTT TLS?", default=False)
-    mqtt_port = click.prompt(
-        "MQTT Broker Port", default=8883 if mqtt_tls else 1883, type=int
-    )
+    # URL mode: the kiosk shows this page instead of media tasks, and the sign
+    # runs no MQTT client (core/settings.py), so no MQTT settings are asked.
+    sign_page_url = click.prompt(
+        "Sign page URL for URL mode (optional, blank = media tasks over MQTT)",
+        default="",
+        show_default=False,
+    ).strip()
+    trust_spki = ""
+    if sign_page_url:
+        if not re.match(r"^https?://\S+$", sign_page_url):
+            raise click.ClickException(
+                "The sign page URL must start with http:// or https:// and have no spaces."
+            )
+        trust_spki = click.prompt(
+            "Certificate SPKI pin(s) of that host (base64, comma-separated; optional)",
+            default="",
+            show_default=False,
+        ).strip()
+        if not re.match(r"^[A-Za-z0-9+/=,]*$", trust_spki):
+            raise click.ClickException(
+                "SPKI pins are base64 values separated by commas."
+            )
+
+    mqtt_broker, mqtt_tls, mqtt_port = "", False, 1883
+    if not sign_page_url:
+        mqtt_broker = click.prompt("MQTT Broker Host", default="localhost")
+        mqtt_tls = click.confirm("Enable MQTT TLS?", default=False)
+        mqtt_port = click.prompt(
+            "MQTT Broker Port", default=8883 if mqtt_tls else 1883, type=int
+        )
 
     # TLS material (device file paths). Only asked when TLS is enabled; blank
     # CA => system trust store, blank cert/key => no client (mutual-TLS) auth.
@@ -113,6 +139,8 @@ def init(device_id, dsm_id):
         f"MQTT_TLS_CERTFILE={mqtt_certfile}",
         f"MQTT_TLS_KEYFILE={mqtt_keyfile}",
         f"RTMP_URL={rtmp_url}",
+        f"SIGN_PAGE_URL={sign_page_url}",
+        f"KIOSK_TRUST_SPKI={trust_spki}",
     ]
     env_path.write_text("\n".join(lines) + "\n")
     # The RTMP URL can carry a stream key: keep the file private to its owner.

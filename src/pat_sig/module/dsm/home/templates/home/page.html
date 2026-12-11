@@ -1,0 +1,186 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/x-icon" href="{% static 'favicon.ico' %}" />
+    <title>Pattaya Smart Digital Signage</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        background: #000;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      #page,
+      #fallback {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        border: 0;
+      }
+      /* hidden until a load that followed a passed check: never a browser
+         error page on the sign */
+      #page {
+        visibility: hidden;
+      }
+      #fallback {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #000;
+      }
+      #fallback[hidden] {
+        display: none;
+      }
+      #fallback img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe id="page" title="Sign page" referrerpolicy="no-referrer"></iframe>
+    <div id="fallback">
+      {% if fallback_black %}{% elif fallback_media %}
+      <img src="{{ fallback_media }}" alt="Digital Signage" />
+      {% else %}
+      <img src="{% static 'default.png' %}" alt="Digital Signage" />
+      {% endif %}
+    </div>
+    {{ page_url|json_script:"sign-page-url" }}
+    <script>
+      // URL mode: the screen is a page served elsewhere, shown in a frame.
+      // The local fallback covers the frame whenever that page cannot be
+      // shown: its server does not answer, it has not loaded yet, or (with a
+      // heartbeat configured) it has not said that it is alive. A browser
+      // error page, a refused frame or a wrong page also "loads", so with a
+      // heartbeat only a page that posts {type: "sign-alive"} is revealed.
+      const PAGE_URL = JSON.parse(
+        document.getElementById("sign-page-url").textContent,
+      );
+      const CHECK_MS = {{ check_ms }};
+      const FAILS = {{ fails }};
+      // > 0: the page posts {type: "sign-alive"} at least this often. A page
+      // is revealed at its first message, and one silent for longer than this
+      // is covered and reloaded (it loaded but froze, or never was the page).
+      const BEAT_MS = {{ heartbeat_ms }};
+      const PROBE_TIMEOUT_MS = 8000;
+      // A load event that never comes: start the load again after this.
+      const LOAD_GIVE_UP_MS = 30000;
+
+      const frame = document.getElementById("page");
+      const fallback = document.getElementById("fallback");
+      let pageOrigin = "";
+      try {
+        pageOrigin = new URL(PAGE_URL).origin;
+      } catch (e) {
+        console.error("SIGN_PAGE_URL is not a URL", e);
+      }
+
+      let showing = "fallback";
+      // the frame: "empty" (nothing asked yet), "loading" or "loaded"
+      let phase = "empty";
+      let phaseSince = 0;
+      // a sign-alive arrived since the current load started
+      let beatSeen = false;
+      let lastBeat = 0;
+      let fails = 0;
+
+      function reveal() {
+        frame.style.visibility = "visible";
+        fallback.hidden = true;
+        showing = "page";
+        lastBeat = Date.now();
+      }
+
+      function cover() {
+        fallback.hidden = false;
+        frame.style.visibility = "hidden";
+        showing = "fallback";
+      }
+
+      function reloadFrame() {
+        phase = "loading";
+        phaseSince = Date.now();
+        beatSeen = false;
+        frame.src = PAGE_URL;
+      }
+
+      // Does the page's server answer at all? A no-cors request resolves
+      // (opaque) on any HTTP answer and rejects on DNS, TLS or network errors.
+      async function reachable() {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), PROBE_TIMEOUT_MS);
+        try {
+          await fetch(PAGE_URL, {
+            method: "HEAD",
+            mode: "no-cors",
+            cache: "no-store",
+            signal: ctl.signal,
+          });
+          return true;
+        } catch (e) {
+          return false;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function tick() {
+        if (!pageOrigin) return;
+        const ok = await reachable();
+        const now = Date.now();
+        if (!ok) {
+          fails += 1;
+          if (fails >= FAILS && showing === "page") cover();
+          return;
+        }
+        fails = 0;
+        if (showing === "page") {
+          if (BEAT_MS > 0 && now - lastBeat > BEAT_MS) {
+            console.error("sign page silent too long: reloading it");
+            cover();
+            reloadFrame();
+          }
+          return;
+        }
+        // Covered while the server answers: (re)load the page, unless a load
+        // is under way or a loaded page still has time to say it is alive.
+        if (phase === "loading" && now - phaseSince < LOAD_GIVE_UP_MS) return;
+        if (phase === "loaded" && BEAT_MS > 0 && now - phaseSince < BEAT_MS) return;
+        reloadFrame();
+      }
+
+      frame.addEventListener("load", () => {
+        if (phase !== "loading") return;
+        phase = "loaded";
+        phaseSince = Date.now();
+        // Without a heartbeat the load is the only sign of life; with one,
+        // the page itself has to say so.
+        if (fails === 0 && (BEAT_MS === 0 || beatSeen)) reveal();
+      });
+
+      window.addEventListener("message", (ev) => {
+        if (ev.source !== frame.contentWindow) return;
+        if (pageOrigin && ev.origin !== pageOrigin) return;
+        if (!ev.data || ev.data.type !== "sign-alive") return;
+        lastBeat = Date.now();
+        beatSeen = true;
+        if (showing === "fallback" && phase === "loaded" && fails === 0) reveal();
+      });
+
+      tick();
+      setInterval(tick, CHECK_MS);
+    </script>
+  </body>
+</html>

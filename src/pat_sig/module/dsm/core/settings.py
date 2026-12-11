@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -129,5 +130,41 @@ MQTT_TLS_KEYFILE = os.getenv("MQTT_TLS_KEYFILE", "") or None
 
 DSM_ID = os.getenv("DSM_ID", "")
 DEVICE_ID = os.getenv("DEVICE_ID", "")
+
+
+def _int_env(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, "") or default)
+    except ValueError:
+        value = default
+    return min(max(value, low), high)
+
+
+# URL mode: the screen is a web page served elsewhere (e.g. a plant's own
+# dashboard page for this sign) instead of media tasks from the DSM backend.
+# Empty = the normal media mode. In URL mode the sign takes no tasks, so the
+# MQTT client and the scheduler are not started (home/apps.py): an MQTT client
+# with no broker would reconnect forever, and the MQTT watchdog would then
+# restart pat-sig every few minutes. Only http(s) URLs are taken.
+SIGN_PAGE_URL = os.getenv("SIGN_PAGE_URL", "").strip()
+if SIGN_PAGE_URL and not SIGN_PAGE_URL.lower().startswith(("http://", "https://")):
+    SIGN_PAGE_URL = ""
+# How often the kiosk checks that the page's server answers. After
+# SIGN_PAGE_FAILS failed checks in a row it shows the local default picture
+# instead of a browser error page, and returns to the page once it answers.
+SIGN_PAGE_CHECK_S = _int_env("SIGN_PAGE_CHECK_S", 15, 5, 600)
+SIGN_PAGE_FAILS = _int_env("SIGN_PAGE_FAILS", 2, 1, 20)
+# Optional: when the page posts {"type": "sign-alive"} to its parent at least
+# this often, a page that loaded but froze is reloaded. 0 = not used.
+SIGN_PAGE_HEARTBEAT_S = _int_env("SIGN_PAGE_HEARTBEAT_S", 0, 0, 3600)
+# What covers the screen while the page cannot be reached: blank = the built-in
+# default.png, "black" = nothing (a dark screen), or the file name of an image
+# in this sign's media folder (MEDIA_ROOT), e.g. a picture that suits this
+# sign's own content. Anything else falls back to the built-in picture.
+SIGN_PAGE_FALLBACK = os.getenv("SIGN_PAGE_FALLBACK", "").strip()
+if SIGN_PAGE_FALLBACK != "black" and not re.fullmatch(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(png|jpe?g|gif|webp)", SIGN_PAGE_FALLBACK, re.IGNORECASE
+):
+    SIGN_PAGE_FALLBACK = ""
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

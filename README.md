@@ -181,6 +181,41 @@ Chrome / Chromium in `--kiosk` mode pointing at the local display server
 Requires a desktop/X server on the device and `google-chrome-stable` or
 `chromium`. Skip it with `pat-sig install --no-kiosk`.
 
+### URL mode (a web page instead of media tasks)
+
+Set `SIGN_PAGE_URL=https://…` in the device `.env` (installer:
+`PAT_SIG_SIGN_PAGE_URL`) and the kiosk shows that page full screen instead of
+media tasks. A sign in URL mode receives no tasks, so it runs **no MQTT client
+and no scheduler** (an MQTT client with no broker would reconnect forever and
+the MQTT watchdog would keep restarting `pat-sig`); no MQTT settings are asked.
+The screen stream (`RTMP_URL`) works as in media mode.
+
+- The page sits in a frame of the local home page. Every `SIGN_PAGE_CHECK_S`
+  seconds the kiosk checks that the page's server answers; after
+  `SIGN_PAGE_FAILS` failed checks in a row it shows the local default picture
+  instead of a browser error page, and goes back to the page by itself once
+  the server answers again.
+- Optional heartbeat: when the page posts `{type: "sign-alive"}` to its parent
+  (`window.parent.postMessage(...)`) at least every `SIGN_PAGE_HEARTBEAT_S`
+  seconds, a page that loaded but froze is reloaded. `0` (default) = off.
+- What covers the screen while the page cannot be reached:
+  `SIGN_PAGE_FALLBACK` = blank (the built-in `default.png`), `black` (a dark
+  screen), or the file name of an image in the sign's media folder
+  (`~/.config/pat-sig/dsm/media/`), e.g. a picture that suits the page's own
+  content. The built-in picture is a flood-warning banner, so a sign showing
+  other content should set its own.
+- The page must allow being framed: no `X-Frame-Options: DENY`, and a CSP
+  `frame-ancestors` (if any) that allows the kiosk's local origin.
+- A private host with its own certificate: put the base64 SHA-256 SPKI pin(s)
+  of that certificate in `KIOSK_TRUST_SPKI` (comma-separated) and re-run
+  `pat-sig install`. The kiosk launcher then trusts exactly that key
+  (Chromium `--ignore-certificate-errors-spki-list`, which only works with
+  `--user-data-dir`: the launcher uses a fresh profile on the per-user tmpfs).
+  One way to compute a pin:
+  `openssl s_client -connect <host>:443 -servername <host> </dev/null | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64`
+- The page URL (with any token in it) can be read by whoever can open the
+  sign's local page (`pat-sig install --host`, default all addresses).
+
 ### Screen streaming (RTMP)
 
 `pat-sig install` also installs **`pat-sig-stream.service`**, which captures the
@@ -247,6 +282,11 @@ on a device; in a development checkout `pat-sig init` writes
 | `MQTT_TLS_CERTFILE` | _(blank)_ | Client cert path (mutual-TLS; pair with key) |
 | `MQTT_TLS_KEYFILE` | _(blank)_ | Client private-key path (mutual-TLS; pair with cert) |
 | `RTMP_URL` | _(blank)_ | Screen-stream RTMP target; blank disables the stream service ([details](#screen-streaming-rtmp)) |
+| `SIGN_PAGE_URL` | _(blank)_ | URL mode: the http(s) page the kiosk shows; blank = media tasks over MQTT ([details](#url-mode-a-web-page-instead-of-media-tasks)) |
+| `SIGN_PAGE_CHECK_S` / `SIGN_PAGE_FAILS` | `15` / `2` | URL mode: seconds between reachability checks / failed checks before the fallback picture |
+| `SIGN_PAGE_HEARTBEAT_S` | `0` | URL mode: reload the page when its `sign-alive` messages stop for this long; 0 = off |
+| `SIGN_PAGE_FALLBACK` | _(blank)_ | URL mode: what covers an unreachable page: blank = built-in `default.png`, `black`, or an image file name in the sign's media folder |
+| `KIOSK_TRUST_SPKI` | _(blank)_ | URL mode: base64 SPKI pin(s) of a private host's certificate (re-run `pat-sig install`) |
 
 ---
 

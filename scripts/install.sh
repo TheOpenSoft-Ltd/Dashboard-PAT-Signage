@@ -70,6 +70,11 @@ unless set in the environment:
   PAT_SIG_MQTT_TLS_CERTFILE  client certificate path (mutual TLS, with the key)
   PAT_SIG_MQTT_TLS_KEYFILE   client private-key path (mutual TLS, with the cert)
   PAT_SIG_RTMP_URL           screen-stream target (blank = no stream service)
+  PAT_SIG_SIGN_PAGE_URL      URL mode: the http(s) page the kiosk shows instead of
+                             media tasks (blank = media tasks over MQTT; set =
+                             no MQTT settings are asked or used)
+  PAT_SIG_KIOSK_TRUST_SPKI   URL mode on a private host: base64 SHA-256 SPKI
+                             pin(s) of its certificate, comma-separated (blank = none)
 An existing .env is kept as it is.
 
 Examples:
@@ -302,6 +307,7 @@ check_tls_path() {
 
 CFG_DEVICE_ID="" CFG_DSM_ID="" CFG_MQTT_BROKER="" CFG_MQTT_PORT="" CFG_MQTT_TLS=false
 CFG_TLS_CA="" CFG_TLS_CERT="" CFG_TLS_KEY="" CFG_RTMP_URL=""
+CFG_SIGN_PAGE_URL="" CFG_TRUST_SPKI=""
 
 # Collect the settings BEFORE the long download/install, so a missing answer
 # fails in seconds and an unattended install never stops half-way at a prompt.
@@ -332,25 +338,34 @@ collect_env() {
     log "DEVICE_ID must not be blank or contain spaces, '/', '+' or '#' (a blank id subscribes this sign to every sign's topics)."
   done
   ask CFG_DSM_ID "DSM ID (UUID)" "" PAT_SIG_DSM_ID
-  ask CFG_MQTT_BROKER "MQTT broker host" "localhost" PAT_SIG_MQTT_BROKER
-  ask_yes_no CFG_MQTT_TLS "Enable MQTT TLS?" false PAT_SIG_MQTT_TLS_ENABLED
-  local port_default=1883
-  if [[ "$CFG_MQTT_TLS" == true ]]; then port_default=8883; fi
-  ask CFG_MQTT_PORT "MQTT broker port" "$port_default" PAT_SIG_MQTT_PORT
-  [[ "$CFG_MQTT_PORT" =~ ^[0-9]+$ ]] || error "MQTT port must be a number (got '$CFG_MQTT_PORT')"
+  ask CFG_SIGN_PAGE_URL "Sign page URL for URL mode (blank = media tasks over MQTT)" "" PAT_SIG_SIGN_PAGE_URL
+  if [[ -n "$CFG_SIGN_PAGE_URL" ]]; then
+    [[ "$CFG_SIGN_PAGE_URL" =~ ^https?://[^[:space:]]+$ ]] || error "Sign page URL must start with http:// or https:// and have no spaces"
+    ask CFG_TRUST_SPKI "Certificate SPKI pin(s) of that host (base64, comma-separated; blank = none)" "" PAT_SIG_KIOSK_TRUST_SPKI
+    [[ "$CFG_TRUST_SPKI" =~ ^[A-Za-z0-9+/=,]*$ ]] || error "SPKI pins are base64 values separated by commas"
+    log "URL mode: the kiosk shows the sign page; no MQTT settings are needed"
+    CFG_MQTT_BROKER="" CFG_MQTT_PORT=1883 CFG_MQTT_TLS=false
+  else
+    ask CFG_MQTT_BROKER "MQTT broker host" "localhost" PAT_SIG_MQTT_BROKER
+    ask_yes_no CFG_MQTT_TLS "Enable MQTT TLS?" false PAT_SIG_MQTT_TLS_ENABLED
+    local port_default=1883
+    if [[ "$CFG_MQTT_TLS" == true ]]; then port_default=8883; fi
+    ask CFG_MQTT_PORT "MQTT broker port" "$port_default" PAT_SIG_MQTT_PORT
+    [[ "$CFG_MQTT_PORT" =~ ^[0-9]+$ ]] || error "MQTT port must be a number (got '$CFG_MQTT_PORT')"
 
-  if [[ "$CFG_MQTT_TLS" == true ]]; then
-    ask CFG_TLS_CA "MQTT TLS CA certificate path (blank = system trust store)" "" PAT_SIG_MQTT_TLS_CA_CERTS
-    ask CFG_TLS_CERT "MQTT TLS client certificate path (mutual TLS; blank = none)" "" PAT_SIG_MQTT_TLS_CERTFILE
-    ask CFG_TLS_KEY "MQTT TLS client private-key path (mutual TLS; blank = none)" "" PAT_SIG_MQTT_TLS_KEYFILE
-    check_tls_path CFG_TLS_CA "CA certificate"
-    check_tls_path CFG_TLS_CERT "Client certificate"
-    check_tls_path CFG_TLS_KEY "Client private key"
-    if [[ -n "$CFG_TLS_CERT" && -z "$CFG_TLS_KEY" ]] || [[ -z "$CFG_TLS_CERT" && -n "$CFG_TLS_KEY" ]]; then
-      error "The client certificate and private key go together: give both or neither"
+    if [[ "$CFG_MQTT_TLS" == true ]]; then
+      ask CFG_TLS_CA "MQTT TLS CA certificate path (blank = system trust store)" "" PAT_SIG_MQTT_TLS_CA_CERTS
+      ask CFG_TLS_CERT "MQTT TLS client certificate path (mutual TLS; blank = none)" "" PAT_SIG_MQTT_TLS_CERTFILE
+      ask CFG_TLS_KEY "MQTT TLS client private-key path (mutual TLS; blank = none)" "" PAT_SIG_MQTT_TLS_KEYFILE
+      check_tls_path CFG_TLS_CA "CA certificate"
+      check_tls_path CFG_TLS_CERT "Client certificate"
+      check_tls_path CFG_TLS_KEY "Client private key"
+      if [[ -n "$CFG_TLS_CERT" && -z "$CFG_TLS_KEY" ]] || [[ -z "$CFG_TLS_CERT" && -n "$CFG_TLS_KEY" ]]; then
+        error "The client certificate and private key go together: give both or neither"
+      fi
+    elif [[ -n "${PAT_SIG_MQTT_TLS_CA_CERTS:-}${PAT_SIG_MQTT_TLS_CERTFILE:-}${PAT_SIG_MQTT_TLS_KEYFILE:-}" ]]; then
+      warn "MQTT TLS is off: the PAT_SIG_MQTT_TLS_* certificate paths are ignored"
     fi
-  elif [[ -n "${PAT_SIG_MQTT_TLS_CA_CERTS:-}${PAT_SIG_MQTT_TLS_CERTFILE:-}${PAT_SIG_MQTT_TLS_KEYFILE:-}" ]]; then
-    warn "MQTT TLS is off: the PAT_SIG_MQTT_TLS_* certificate paths are ignored"
   fi
 
   ask CFG_RTMP_URL "Screen-stream RTMP URL (blank = no stream service)" "" PAT_SIG_RTMP_URL
@@ -369,7 +384,8 @@ write_env() {
   fi
   local v
   for v in "$CFG_DEVICE_ID" "$CFG_DSM_ID" "$CFG_MQTT_BROKER" "$CFG_MQTT_PORT" \
-           "$CFG_TLS_CA" "$CFG_TLS_CERT" "$CFG_TLS_KEY" "$CFG_RTMP_URL"; do
+           "$CFG_TLS_CA" "$CFG_TLS_CERT" "$CFG_TLS_KEY" "$CFG_RTMP_URL" \
+           "$CFG_SIGN_PAGE_URL" "$CFG_TRUST_SPKI"; do
     [[ "$v" != *$'\n'* ]] || error "A device setting contains a line break"
   done
   mkdir -p "$PROJECT_DEST"
@@ -386,6 +402,8 @@ MQTT_TLS_CA_CERTS=$CFG_TLS_CA
 MQTT_TLS_CERTFILE=$CFG_TLS_CERT
 MQTT_TLS_KEYFILE=$CFG_TLS_KEY
 RTMP_URL=$CFG_RTMP_URL
+SIGN_PAGE_URL=$CFG_SIGN_PAGE_URL
+KIOSK_TRUST_SPKI=$CFG_TRUST_SPKI
 ENV
   )
   chmod 600 "$ENV_FILE" 2>/dev/null || true

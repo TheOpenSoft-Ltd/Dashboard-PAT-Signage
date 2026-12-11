@@ -1,3 +1,4 @@
+import logging
 import os
 
 from django.apps import AppConfig
@@ -12,6 +13,18 @@ class HomeConfig(AppConfig):
         # the ORM and set this flag so we don't spin up the MQTT client or the
         # scheduler for a one-shot read.
         if os.environ.get("PAT_SIG_NO_SERVICES") == "1":
+            return
+
+        from django.conf import settings
+
+        # URL mode (SIGN_PAGE_URL set): the screen is a page served elsewhere
+        # and no tasks arrive, so neither the MQTT client nor the scheduler
+        # runs. A client with no broker would log a reconnect every few
+        # seconds, and the MQTT watchdog would restart pat-sig over and over.
+        if getattr(settings, "SIGN_PAGE_URL", ""):
+            logging.getLogger(__name__).info(
+                "URL mode: showing the sign page; MQTT and the scheduler stay off"
+            )
             return
 
         from home.services.mqtt_service import mqtt_service  # type: ignore
