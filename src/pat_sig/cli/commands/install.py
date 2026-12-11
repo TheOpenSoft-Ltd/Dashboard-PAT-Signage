@@ -103,7 +103,21 @@ if [ -z "$WAYLAND_DISPLAY" ] && command -v unclutter >/dev/null 2>&1; then
   unclutter -idle 0 -root >/dev/null 2>&1 &
 fi
 
-exec {chrome} {chrome_flags} $OZONE "{url}"
+# URL mode on a private host: trust that host's certificate by its public-key
+# pin (KIOSK_TRUST_SPKI in the device .env: base64 SHA-256 SPKI hashes,
+# comma-separated). Chromium honours the pin list only together with
+# --user-data-dir; that profile lives on the per-user tmpfs, so it starts as
+# fresh at every boot as --incognito. A value with other characters is ignored
+# and never reaches the command line.
+SPKI=$(sed -n 's/^KIOSK_TRUST_SPKI=//p' "{env_path}" 2>/dev/null | tail -n 1 | tr -d '\\r')
+PIN=""
+case "$SPKI" in
+  "") ;;
+  *[!A-Za-z0-9+/=,]*) echo "pat-sig-kiosk: KIOSK_TRUST_SPKI has odd characters - ignored" >&2 ;;
+  *) PIN="--user-data-dir=$XDG_RUNTIME_DIR/pat-sig-kiosk-profile --ignore-certificate-errors-spki-list=$SPKI" ;;
+esac
+
+exec {chrome} {chrome_flags} $PIN $OZONE "{url}"
 """
 
 # Screen -> RTMP streamer. Runs as the graphical-session user (needs the
@@ -444,7 +458,10 @@ def install(
             _install_executable(
                 KIOSK_LAUNCHER_PATH,
                 KIOSK_LAUNCHER.format(
-                    chrome=chrome, chrome_flags=CHROME_FLAGS, url=url
+                    chrome=chrome,
+                    chrome_flags=CHROME_FLAGS,
+                    url=url,
+                    env_path=get_env_path(),
                 ),
             )
 

@@ -78,6 +78,7 @@ def python_tests():
                 "a+b",  # wildcard: refused, asked again
                 "PAT-DTEST",
                 "uuid-1",
+                "",  # sign page URL: blank = media mode, MQTT asked
                 "broker.example",
                 "y",  # TLS
                 "",  # port: default 8883 with TLS
@@ -105,6 +106,34 @@ def python_tests():
         ):
             check("init .env has " + line.split("=")[0], line in env.splitlines(), env)
 
+        # URL mode: no MQTT prompts, the URL + pin written, MQTT left harmless
+        before = env_path.read_text()
+        r = runner.invoke(
+            init_mod.init,
+            ["--device-id", "PAT-DURL", "--dsm-id", "u"],
+            input="y\nhttps://sign.example/sign/PAT-DURL?t=abc\nAbC+/=,dEf=\n\n",
+        )
+        env = env_path.read_text() if env_path.exists() else ""
+        check("init URL mode succeeds", r.exit_code == 0, repr(r.output))
+        check("init URL mode asks no MQTT", "MQTT Broker" not in r.output, repr(r.output))
+        for line in (
+            "SIGN_PAGE_URL=https://sign.example/sign/PAT-DURL?t=abc",
+            "KIOSK_TRUST_SPKI=AbC+/=,dEf=",
+            "MQTT_BROKER=",
+            "MQTT_PORT=1883",
+            "MQTT_TLS_ENABLED=false",
+            "RTMP_URL=",
+        ):
+            check("init URL mode .env has " + line, line in env.splitlines(), env)
+        for bad_url in ("ftp://sign.example/x", "https://sign.example/a b", "javascript:alert(1)"):
+            r = runner.invoke(init_mod.init, ["--device-id", "PAT-DURL", "--dsm-id", "u"], input="y\n%s\n" % bad_url)
+            check("init refuses sign page URL %r" % bad_url, r.exit_code == 1 and "http://" in r.output, repr(r.output))
+        r = runner.invoke(
+            init_mod.init, ["--device-id", "PAT-DURL", "--dsm-id", "u"], input="y\nhttps://sign.example/x\nabc;rm -rf /\n"
+        )
+        check("init refuses an SPKI pin with odd characters", r.exit_code == 1 and "base64" in r.output, repr(r.output))
+        env_path.write_text(before)
+
         r = runner.invoke(init_mod.init, ["--device-id", ""])
         check("init --device-id '' is a usage error", r.exit_code == 2, repr(r.output))
 
@@ -115,7 +144,7 @@ def python_tests():
         r = runner.invoke(
             init_mod.init,
             ["--device-id", "PAT-DNEW", "--dsm-id", "u"],
-            input="y\nb\ny\n\n\n/certs/client.crt\n\n\n",
+            input="y\n\nb\ny\n\n\n/certs/client.crt\n\n\n",
         )
         check("init refuses a client cert without a key", r.exit_code == 1 and "go together" in r.output, repr(r.output))
 
@@ -252,6 +281,35 @@ def shell_tests(bash):
     if os.name == "posix" and env_file.exists():
         check("sh: .env is private (600)", stat.S_IMODE(env_file.stat().st_mode) == 0o600)
 
+    # URL mode: the page + pin written, MQTT values ignored even when given, no MQTT prompt
+    reset()
+    url = "https://sign.example/sign/PAT-DTEST?t=abc"
+    rc, out, err = run(
+        "collect_env; write_env",
+        dict(full, PAT_SIG_SIGN_PAGE_URL=url, PAT_SIG_KIOSK_TRUST_SPKI="AbC+/=,dEf="),
+    )
+    env = env_file.read_text() if env_file.exists() else ""
+    check("sh: URL mode writes the .env", rc == 0 and env, err)
+    for line in ("SIGN_PAGE_URL=" + url, "KIOSK_TRUST_SPKI=AbC+/=,dEf=", "MQTT_BROKER=", "MQTT_PORT=1883",
+                 "MQTT_TLS_ENABLED=false", "MQTT_TLS_CERTFILE=", "RTMP_URL=rtmp://ingest.example/live/key"):
+        check("sh: URL mode .env %s" % line, line in env.splitlines(), env)
+    check("sh: URL mode says no MQTT is needed", "no MQTT settings are needed" in err + out, err)
+    for bad in ("ftp://sign.example/x", "https://sign.example/a b", "javascript:alert(1)"):
+        reset()
+        rc, out, err = run("collect_env", dict(full, PAT_SIG_SIGN_PAGE_URL=bad))
+        check("sh: sign page URL %r refused" % bad, rc != 0 and "http://" in err, err)
+    reset()
+    rc, out, err = run("collect_env", dict(full, PAT_SIG_SIGN_PAGE_URL=url, PAT_SIG_KIOSK_TRUST_SPKI="a;b"))
+    check("sh: SPKI pin with odd characters refused", rc != 0 and "base64" in err, err)
+    reset()
+    answers_url = tmp / "answers-url"
+    answers_url.write_text("PAT-DX\nuuid\n%s\n\n\n" % url)
+    rc, out, err = run("collect_env; write_env", {"PAT_SIG_NON_INTERACTIVE": "0", "PAT_SIG_TTY": bash_path(answers_url)})
+    env = env_file.read_text() if env_file.exists() else ""
+    check("sh: interactive URL mode asks no MQTT", rc == 0 and "SIGN_PAGE_URL=" + url in env.splitlines()
+          and "MQTT broker" not in err, err)
+    reset()
+
     # blank / wildcard / missing DEVICE_ID
     for label, value in (("blank", ""), ("spaces", "   "), ("wildcard", "PAT-+"), ("slash", "a/b")):
         reset()
@@ -266,7 +324,7 @@ def shell_tests(bash):
     # interactive: answers come from the terminal (PAT_SIG_TTY), never from stdin
     reset()
     answers = tmp / "answers"
-    answers.write_text("\nPAT-DX\nuuid\n\nn\n\n\n")
+    answers.write_text("\nPAT-DX\nuuid\n\n\nn\n\n\n")
     rc, out, err = run(
         "collect_env; write_env",
         {"PAT_SIG_NON_INTERACTIVE": "0", "PAT_SIG_TTY": bash_path(answers)},
