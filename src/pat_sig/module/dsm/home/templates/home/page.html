@@ -60,20 +60,23 @@
     {{ page_url|json_script:"sign-page-url" }}
     <script>
       // URL mode: the screen is a page served elsewhere, shown in a frame.
-      // While that page's server cannot be reached, the local default picture
-      // covers the frame instead of a browser error page; the page comes back
-      // by itself once its server answers again.
+      // The local fallback covers the frame whenever that page cannot be
+      // shown: its server does not answer, it has not loaded yet, or (with a
+      // heartbeat configured) it has not said that it is alive. A browser
+      // error page, a refused frame or a wrong page also "loads", so with a
+      // heartbeat only a page that posts {type: "sign-alive"} is revealed.
       const PAGE_URL = JSON.parse(
         document.getElementById("sign-page-url").textContent,
       );
       const CHECK_MS = {{ check_ms }};
       const FAILS = {{ fails }};
-      // > 0: the page posts {type: "sign-alive"} at least this often; a page
-      // that stays silent longer is treated as frozen and reloaded.
+      // > 0: the page posts {type: "sign-alive"} at least this often. A page
+      // is revealed at its first message, and one silent for longer than this
+      // is covered and reloaded (it loaded but froze, or never was the page).
       const BEAT_MS = {{ heartbeat_ms }};
       const PROBE_TIMEOUT_MS = 8000;
-      // A reload whose load event never comes may be retried after this.
-      const RELOAD_GIVE_UP_MS = 30000;
+      // A load event that never comes: start the load again after this.
+      const LOAD_GIVE_UP_MS = 30000;
 
       const frame = document.getElementById("page");
       const fallback = document.getElementById("fallback");
@@ -85,15 +88,19 @@
       }
 
       let showing = "fallback";
+      // the frame: "empty" (nothing asked yet), "loading" or "loaded"
+      let phase = "empty";
+      let phaseSince = 0;
+      // a sign-alive arrived since the current load started
+      let beatSeen = false;
+      let lastBeat = 0;
       let fails = 0;
-      let reloading = false;
-      let reloadStarted = 0;
-      let lastBeat = Date.now();
 
       function reveal() {
         frame.style.visibility = "visible";
         fallback.hidden = true;
         showing = "page";
+        lastBeat = Date.now();
       }
 
       function cover() {
@@ -103,9 +110,9 @@
       }
 
       function reloadFrame() {
-        reloading = true;
-        reloadStarted = Date.now();
-        lastBeat = Date.now();
+        phase = "loading";
+        phaseSince = Date.now();
+        beatSeen = false;
         frame.src = PAGE_URL;
       }
 
@@ -131,36 +138,45 @@
 
       async function tick() {
         if (!pageOrigin) return;
-        if (reloading && Date.now() - reloadStarted > RELOAD_GIVE_UP_MS) {
-          reloading = false;
-        }
         const ok = await reachable();
-        if (ok) {
-          fails = 0;
-          if (showing === "fallback") {
-            if (!reloading) reloadFrame();
-          } else if (BEAT_MS > 0 && Date.now() - lastBeat > BEAT_MS) {
+        const now = Date.now();
+        if (!ok) {
+          fails += 1;
+          if (fails >= FAILS && showing === "page") cover();
+          return;
+        }
+        fails = 0;
+        if (showing === "page") {
+          if (BEAT_MS > 0 && now - lastBeat > BEAT_MS) {
             console.error("sign page silent too long: reloading it");
             cover();
             reloadFrame();
           }
-        } else {
-          fails += 1;
-          if (fails >= FAILS && showing === "page") cover();
+          return;
         }
+        // Covered while the server answers: (re)load the page, unless a load
+        // is under way or a loaded page still has time to say it is alive.
+        if (phase === "loading" && now - phaseSince < LOAD_GIVE_UP_MS) return;
+        if (phase === "loaded" && BEAT_MS > 0 && now - phaseSince < BEAT_MS) return;
+        reloadFrame();
       }
 
       frame.addEventListener("load", () => {
-        if (!reloading) return;
-        reloading = false;
-        lastBeat = Date.now();
-        reveal();
+        if (phase !== "loading") return;
+        phase = "loaded";
+        phaseSince = Date.now();
+        // Without a heartbeat the load is the only sign of life; with one,
+        // the page itself has to say so.
+        if (fails === 0 && (BEAT_MS === 0 || beatSeen)) reveal();
       });
 
       window.addEventListener("message", (ev) => {
         if (ev.source !== frame.contentWindow) return;
         if (pageOrigin && ev.origin !== pageOrigin) return;
-        if (ev.data && ev.data.type === "sign-alive") lastBeat = Date.now();
+        if (!ev.data || ev.data.type !== "sign-alive") return;
+        lastBeat = Date.now();
+        beatSeen = true;
+        if (showing === "fallback" && phase === "loaded" && fails === 0) reveal();
       });
 
       tick();

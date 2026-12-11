@@ -104,6 +104,8 @@ def django_tests():
     check("view: check / fails / heartbeat values in the script",
           "const CHECK_MS = 15000;" in body and "const FAILS = 2;" in body and "const BEAT_MS = 0;" in body)
     check("view: the frame has no src until a check passed", 'src="https://' not in body)
+    check("view: with a heartbeat a loaded frame waits for sign-alive (an error page or refused frame also loads)",
+          "BEAT_MS === 0 || beatSeen" in body and 'phase === "loaded" && fails === 0) reveal()' in body)
 
     r = views.home(rf.get("/", HTTP_ACCEPT="application/json"))
     data = json.loads(r.content.decode())
