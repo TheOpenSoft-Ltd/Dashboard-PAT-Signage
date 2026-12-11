@@ -198,6 +198,12 @@ The screen stream (`RTMP_URL`) works as in media mode.
 - Optional heartbeat: when the page posts `{type: "sign-alive"}` to its parent
   (`window.parent.postMessage(...)`) at least every `SIGN_PAGE_HEARTBEAT_S`
   seconds, a page that loaded but froze is reloaded. `0` (default) = off.
+- What covers the screen while the page cannot be reached:
+  `SIGN_PAGE_FALLBACK` = blank (the built-in `default.png`), `black` (a dark
+  screen), or the file name of an image in the sign's media folder
+  (`~/.config/pat-sig/dsm/media/`), e.g. a picture that suits the page's own
+  content. The built-in picture is a flood-warning banner, so a sign showing
+  other content should set its own.
 - The page must allow being framed: no `X-Frame-Options: DENY`, and a CSP
   `frame-ancestors` (if any) that allows the kiosk's local origin.
 - A private host with its own certificate: put the base64 SHA-256 SPKI pin(s)
@@ -279,6 +285,7 @@ on a device; in a development checkout `pat-sig init` writes
 | `SIGN_PAGE_URL` | _(blank)_ | URL mode: the http(s) page the kiosk shows; blank = media tasks over MQTT ([details](#url-mode-a-web-page-instead-of-media-tasks)) |
 | `SIGN_PAGE_CHECK_S` / `SIGN_PAGE_FAILS` | `15` / `2` | URL mode: seconds between reachability checks / failed checks before the fallback picture |
 | `SIGN_PAGE_HEARTBEAT_S` | `0` | URL mode: reload the page when its `sign-alive` messages stop for this long; 0 = off |
+| `SIGN_PAGE_FALLBACK` | _(blank)_ | URL mode: what covers an unreachable page: blank = built-in `default.png`, `black`, or an image file name in the sign's media folder |
 | `KIOSK_TRUST_SPKI` | _(blank)_ | URL mode: base64 SPKI pin(s) of a private host's certificate (re-run `pat-sig install`) |
 
 ---

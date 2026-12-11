@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -156,5 +157,14 @@ SIGN_PAGE_FAILS = _int_env("SIGN_PAGE_FAILS", 2, 1, 20)
 # Optional: when the page posts {"type": "sign-alive"} to its parent at least
 # this often, a page that loaded but froze is reloaded. 0 = not used.
 SIGN_PAGE_HEARTBEAT_S = _int_env("SIGN_PAGE_HEARTBEAT_S", 0, 0, 3600)
+# What covers the screen while the page cannot be reached: blank = the built-in
+# default.png, "black" = nothing (a dark screen), or the file name of an image
+# in this sign's media folder (MEDIA_ROOT), e.g. a picture that suits this
+# sign's own content. Anything else falls back to the built-in picture.
+SIGN_PAGE_FALLBACK = os.getenv("SIGN_PAGE_FALLBACK", "").strip()
+if SIGN_PAGE_FALLBACK != "black" and not re.fullmatch(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(png|jpe?g|gif|webp)", SIGN_PAGE_FALLBACK, re.IGNORECASE
+):
+    SIGN_PAGE_FALLBACK = ""
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

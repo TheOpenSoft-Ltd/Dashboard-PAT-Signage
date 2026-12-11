@@ -51,7 +51,11 @@
   <body>
     <iframe id="page" title="Sign page" referrerpolicy="no-referrer"></iframe>
     <div id="fallback">
+      {% if fallback_black %}{% elif fallback_media %}
+      <img src="{{ fallback_media }}" alt="Digital Signage" />
+      {% else %}
       <img src="{% static 'default.png' %}" alt="Digital Signage" />
+      {% endif %}
     </div>
     {{ page_url|json_script:"sign-page-url" }}
     <script>

@@ -46,7 +46,8 @@ def settings_in_subprocess(env):
     """Import core.settings fresh with the given environment; return the SIGN_PAGE_* values."""
     code = (
         "import json, sys; sys.path.insert(0, sys.argv[1]); import core.settings as s; "
-        "print(json.dumps([s.SIGN_PAGE_URL, s.SIGN_PAGE_CHECK_S, s.SIGN_PAGE_FAILS, s.SIGN_PAGE_HEARTBEAT_S]))"
+        "print(json.dumps([s.SIGN_PAGE_URL, s.SIGN_PAGE_CHECK_S, s.SIGN_PAGE_FAILS, s.SIGN_PAGE_HEARTBEAT_S,"
+        " s.SIGN_PAGE_FALLBACK]))"
     )
     e = {k: v for k, v in os.environ.items() if not k.startswith("SIGN_PAGE_")}
     e.update(env)
@@ -59,14 +60,20 @@ def settings_in_subprocess(env):
 def settings_tests():
     v, err = settings_in_subprocess({"SIGN_PAGE_URL": " https://sign.example/sign/PAT-D1 "})
     check("settings: https URL taken (trimmed)", v and v[0] == "https://sign.example/sign/PAT-D1", err)
-    check("settings: defaults 15 s / 2 fails / no heartbeat", v and v[1:] == [15, 2, 0], v)
+    check("settings: defaults 15 s / 2 fails / no heartbeat / built-in fallback", v and v[1:] == [15, 2, 0, ""], v)
     for bad in ("javascript:alert(1)", "ftp://sign.example/x", "file:///etc/passwd", "sign.example/x"):
         v, err = settings_in_subprocess({"SIGN_PAGE_URL": bad})
         check("settings: %r refused (media mode)" % bad, v and v[0] == "", (v, err))
     v, err = settings_in_subprocess({"SIGN_PAGE_CHECK_S": "abc", "SIGN_PAGE_FAILS": "0", "SIGN_PAGE_HEARTBEAT_S": "-5"})
-    check("settings: unreadable / too small values fall back or clamp", v and v[1:] == [15, 1, 0], (v, err))
+    check("settings: unreadable / too small values fall back or clamp", v and v[1:4] == [15, 1, 0], (v, err))
     v, err = settings_in_subprocess({"SIGN_PAGE_CHECK_S": "1", "SIGN_PAGE_FAILS": "99", "SIGN_PAGE_HEARTBEAT_S": "99999"})
-    check("settings: out-of-range values clamp (5 s .. / ..20 / ..3600 s)", v and v[1:] == [5, 20, 3600], (v, err))
+    check("settings: out-of-range values clamp (5 s .. / ..20 / ..3600 s)", v and v[1:4] == [5, 20, 3600], (v, err))
+    for good in ("black", "plant-standby.png", "Sign_1.JPG", "x.webp"):
+        v, err = settings_in_subprocess({"SIGN_PAGE_FALLBACK": good})
+        check("settings: fallback %r taken" % good, v and v[4] == good, (v, err))
+    for bad in ("../x.png", "/etc/x.png", "x.svg", "a b.png", ".hidden.png", "x.png\"><script>"):
+        v, err = settings_in_subprocess({"SIGN_PAGE_FALLBACK": bad})
+        check("settings: fallback %r refused (built-in picture)" % bad, v and v[4] == "", (v, err))
 
 
 def django_tests():
@@ -101,6 +108,19 @@ def django_tests():
     r = views.home(rf.get("/", HTTP_ACCEPT="application/json"))
     data = json.loads(r.content.decode())
     check("view: JSON answer gives the mode, not the URL", data == {"mode": "page"} and "t=abc" not in r.content.decode(), data)
+
+    def fallback_html(body):
+        return body.split('<div id="fallback">', 1)[1].split("</div>", 1)[0]
+
+    check("view: default fallback = the built-in picture", "default.png" in fallback_html(body), fallback_html(body))
+    settings.SIGN_PAGE_FALLBACK = "black"
+    fb = fallback_html(views.home(rf.get("/")).content.decode())
+    check("view: fallback black = no picture", "<img" not in fb, fb)
+    settings.SIGN_PAGE_FALLBACK = "plant-standby.png"
+    fb = fallback_html(views.home(rf.get("/")).content.decode())
+    check("view: fallback file = that file from the media folder",
+          'src="%splant-standby.png"' % settings.MEDIA_URL in fb and "default.png" not in fb, fb)
+    settings.SIGN_PAGE_FALLBACK = ""
 
     hostile = 'https://x.example/"</script><script>alert(1)</script>'
     settings.SIGN_PAGE_URL = hostile
